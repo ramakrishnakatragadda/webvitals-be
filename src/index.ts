@@ -75,25 +75,45 @@ app.get('/api/lighthouse/:url', async (req, res) => {
 
   const normalizedUrl = normalizeUrl(url);
 
+  const timeoutMs = 50000;
+  const timeoutPromise = new Promise((_, reject) =>
+    setTimeout(
+      () => reject(new Error('Request timeout - analysis taking too long')),
+      timeoutMs,
+    ),
+  );
+
   try {
-    const report = await runLighthouse(url);
+    console.log('Starting Lighthouse analysis...');
+    const report = (await Promise.race([
+      runLighthouse(url),
+      timeoutPromise,
+    ])) as string;
+
+    console.log('Building summary...');
     const summary = buildSummary(report);
     const reportId = reportIdCounter++;
 
     try {
+      console.log('Saving to database...');
       await insertLighthouseRun(normalizedUrl, summary.score);
       console.log('Saved to database');
 
       const allRuns: PerformanceRecord[] = await getRunsByUrl(normalizedUrl);
       const history: HistoryItem[] = formatHistoryFromRecords(allRuns);
 
-      const scores: number[] = allRuns.map((run: PerformanceRecord) => run.performance_score);
-      const bestScore: number = scores.length > 0 ? Math.max(...scores) : summary.score;
-      const worstScore: number = scores.length > 0 ? Math.min(...scores) : summary.score;
+      const scores: number[] = allRuns.map(
+        (run: PerformanceRecord) => run.performance_score,
+      );
+      const bestScore: number =
+        scores.length > 0 ? Math.max(...scores) : summary.score;
+      const worstScore: number =
+        scores.length > 0 ? Math.min(...scores) : summary.score;
 
-      const lastChange = allRuns.length > 1
-        ? allRuns[0].performance_score - allRuns[1].performance_score
-        : 0;
+      const lastChange =
+        allRuns.length > 1
+          ? allRuns[0].performance_score - allRuns[1].performance_score
+          : 0;
 
       res.json({
         reportId,
@@ -111,12 +131,27 @@ app.get('/api/lighthouse/:url', async (req, res) => {
         history: [],
         bestScore: summary.score,
         worstScore: summary.score,
-        lastChange: 0
+        lastChange: 0,
       });
     }
   } catch (error) {
+    console.error('Error:', error);
     const errorMessage = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ error: 'Failed to run Lighthouse', details: errorMessage });
+
+    if (errorMessage.includes('timeout')) {
+      return res.status(504).json({
+        error: 'Analysis timeout',
+        details:
+          'The website took too long to analyze. Please try again or try a simpler page.',
+        timeout: true,
+      });
+    }
+
+    res.status(500).json({
+      error: 'Failed to run Lighthouse',
+      details: errorMessage,
+      timestamp: new Date().toISOString(),
+    });
   }
 });
 
