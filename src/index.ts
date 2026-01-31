@@ -3,7 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import runLighthouse  from './lighthouse';
 import { buildSummary, formatHistoryFromRecords } from './summary';
-import { insertLighthouseRun, testConnection, getRunsByUrl } from './db.js';
+import { insertLighthouseRun, testConnection, getRunsByUrl } from './db';
 
 dotenv.config();
 

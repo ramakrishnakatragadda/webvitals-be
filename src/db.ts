@@ -3,8 +3,8 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseUrl = process.env.SUPABASE_URL!;
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
   auth: {
@@ -30,16 +30,16 @@ export const testConnection = async () => {
   }
 }
 
-export const insertLighthouseRun = async (url, performanceScore) => {
+export const insertLighthouseRun = async (url: string, performanceScore: number) => {
   try {
     const { data, error } = await supabase
       .from('performance_reports')
       .insert([
         {
           url,
-          anyalyzed_at: new Date().toISOString(),
-          performance_score: performanceScore
-        }
+          analyzed_at: new Date().toISOString(),
+          performance_score: performanceScore,
+        },
       ])
       .select();
 
@@ -47,24 +47,26 @@ export const insertLighthouseRun = async (url, performanceScore) => {
 
     return data[0];
   } catch (error) {
-    console.error('Error inserting lighthouse run:', error.message);
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    console.error('Error inserting lighthouse run:', errorMessage);
     throw error;
   }
 }
 
-export const getRunsByUrl = async (url) => {
+export const getRunsByUrl = async (url: string) => {
   try {
     const { data, error } = await supabase
       .from('performance_reports')
       .select('*')
       .eq('url', url)
-      .order('anyalyzed_at', { ascending: false });
+      .order('analyzed_at', { ascending: false });
 
     if (error) throw error;
 
     return data;
   } catch (error) {
-    console.error('Error fetching runs:', error.message);
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    console.error('Error fetching runs:', errorMessage);
     throw error;
   }
 }

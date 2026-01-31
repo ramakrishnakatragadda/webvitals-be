@@ -226,7 +226,7 @@ interface OpportunityWithSavings extends Opportunity {
 }
 
 interface PerformanceRecord {
-  anyalyzed_at: string | Date;
+  analyzed_at: string | Date;
   performance_score: number;
 }
 
@@ -240,12 +240,13 @@ export const formatHistoryFromRecords = (records: PerformanceRecord[] | null | u
     return [];
   }
 
-  return records
-    .slice(0, 7)
-    .map(record => ({
-      date: new Date(record.anyalyzed_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-      score: record.performance_score
-    }));
+  return records.slice(0, 7).map((record) => ({
+    date: new Date(record.analyzed_at).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    }),
+    score: record.performance_score,
+  }));
 }
 
 const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
@@ -263,19 +264,25 @@ const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
     let savings = null;
     let savingsValue = 0;
 
-    if (audit.details?.overallSavingsMs && audit.details.overallSavingsMs >= 50) {
+    if (
+      audit.details?.overallSavingsMs &&
+      audit.details.overallSavingsMs >= 50
+    ) {
       savingsValue = audit.details.overallSavingsMs;
       savings = `${Math.round(savingsValue)} ms`;
-    }
-    else if (audit.metricSavings?.LCP || audit.metricSavings?.FCP) {
+    } else if (audit.metricSavings?.LCP || audit.metricSavings?.FCP) {
       const lcpSavings = audit.metricSavings.LCP || 0;
       const fcpSavings = audit.metricSavings.FCP || 0;
       savingsValue = Math.max(lcpSavings, fcpSavings);
       if (savingsValue >= 50) {
         savings = `${Math.round(savingsValue)} ms`;
       }
-    }
-    else if (audit.displayValue && audit.score < 0.9) {
+    } else if (
+      audit.displayValue &&
+      audit.score !== null &&
+      audit.score !== undefined &&
+      audit.score < 0.9
+    ) {
       savings = audit.displayValue;
       savingsValue = 100;
     }
