@@ -1,13 +1,14 @@
 import lighthouse from 'lighthouse';
 import * as ChromeLauncher from "chrome-launcher";
-import puppeteer from 'puppeteer';
+import chromium from '@sparticuz/chromium';
 
 const runLighthouse = async (url: string): Promise<string> => {
   let chrome: any = null;
 
   try {
     console.log(`Starting Lighthouse analysis for: ${url}`);
-    const chromePath = puppeteer.executablePath();
+
+    const chromePath = await chromium.executablePath();
     console.log(`Chrome path: ${chromePath}`);
 
     const chromeFlags = [
@@ -20,6 +21,7 @@ const runLighthouse = async (url: string): Promise<string> => {
       '--no-zygote',
       '--single-process',
       '--disable-software-rasterizer',
+      ...chromium.args,
     ];
 
     console.log('Launching Chrome...');
@@ -43,7 +45,9 @@ const runLighthouse = async (url: string): Promise<string> => {
       maxWaitForLoad: 45000,
     };
 
+    console.log('Running Lighthouse...');
     const runnerResult = (await lighthouse(url, options)) as any;
+    console.log('Lighthouse completed successfully');
 
     if (chrome) {
       await chrome.kill();
@@ -53,6 +57,14 @@ const runLighthouse = async (url: string): Promise<string> => {
     return runnerResult.report as string;
   } catch (error) {
     console.error('Lighthouse error:', error);
+    if (chrome) {
+      try {
+        await chrome.kill();
+        console.log('Chrome killed after error');
+      } catch (killError) {
+        console.error('Failed to kill Chrome:', killError);
+      }
+    }
     throw error;
   }
 };
