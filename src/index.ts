@@ -31,7 +31,14 @@ interface LighthouseResponse extends LighthouseSummary {
 }
 
 const app = express();
-const PORT = process.env.PORT;
+const PORT = process.env.PORT || 5000;
+
+const corsOptions = {
+  origin: process.env.FRONTEND_URL || '*',
+  methods: ['GET'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+};
 
 const normalizeUrl = (urlString: string): string => {
     const url = new URL(urlString);
@@ -43,7 +50,7 @@ const normalizeUrl = (urlString: string): string => {
     return url.toString();
 };
 
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(express.json());
 
 testConnection();
@@ -53,6 +60,11 @@ app.listen(PORT, () => {
 });
 
 let reportIdCounter = 1;
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  console.log('Backend is running fine.');
+});
 
 app.get('/api/lighthouse/:url', async (req, res) => {
   const url = decodeURIComponent(req.params.url);
