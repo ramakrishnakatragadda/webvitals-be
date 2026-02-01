@@ -11,13 +11,43 @@ const runLighthouse = async (url: string): Promise<string> => {
     const executablePath = await chromium.executablePath();
     console.log(`Chrome path: ${executablePath}`);
 
+    const chromeArgs = [
+      ...chromium.args,
+      '--disable-dev-shm-usage',
+      '--disable-setuid-sandbox',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--single-process',
+      '--no-zygote',
+    ];
+
     console.log('Launching Chrome with Puppeteer...');
-    browser = await puppeteer.launch({
-      executablePath,
-      args: chromium.args,
-      headless: true,
-      defaultViewport: null,
-    });
+    console.log('Chrome args:', chromeArgs.join(' '));
+
+    try {
+      browser = (await Promise.race([
+        puppeteer.launch({
+          executablePath,
+          args: chromeArgs,
+          headless: 'new' as any,
+          defaultViewport: null,
+          timeout: 30000,
+        }) as any,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Browser launch timeout after 30s')),
+            30000,
+          ),
+        ),
+      ])) as any;
+    } catch (launchError) {
+      console.error('Failed to launch browser:', launchError);
+      console.error('Executable path:', executablePath);
+      console.error('Args:', chromeArgs);
+      throw new Error(
+        `Browser launch failed: ${launchError instanceof Error ? launchError.message : String(launchError)}`,
+      );
+    }
 
     const browserWSEndpoint = browser.wsEndpoint();
     const port = new URL(browserWSEndpoint).port;
@@ -51,6 +81,13 @@ const runLighthouse = async (url: string): Promise<string> => {
     return runnerResult.report as string;
   } catch (error) {
     console.error('Lighthouse error:', error);
+
+    if (error instanceof Error) {
+      console.error('Error name:', error.name);
+      console.error('Error message:', error.message);
+      console.error('Error stack:', error.stack);
+    }
+
     if (browser) {
       try {
         await browser.close();
