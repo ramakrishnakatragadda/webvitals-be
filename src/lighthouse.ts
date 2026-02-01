@@ -1,40 +1,34 @@
 import lighthouse from 'lighthouse';
-import * as ChromeLauncher from "chrome-launcher";
 import chromium from '@sparticuz/chromium';
+import puppeteer from 'puppeteer-core';
 
 const runLighthouse = async (url: string): Promise<string> => {
-  let chrome: any = null;
+  let browser: any = null;
 
   try {
     console.log(`Starting Lighthouse analysis for: ${url}`);
 
-    const chromePath = await chromium.executablePath();
-    console.log(`Chrome path: ${chromePath}`);
+    const executablePath = await chromium.executablePath();
+    console.log(`Chrome path: ${executablePath}`);
 
-    const chromeFlags = [
-      '--headless',
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-zygote',
-      '--single-process',
-      '--disable-software-rasterizer',
-      ...chromium.args,
-    ];
-
-    console.log('Launching Chrome...');
-    chrome = await ChromeLauncher.launch({
-      chromePath,
-      chromeFlags,
+    console.log('Launching Chrome with Puppeteer...');
+    browser = await puppeteer.launch({
+      executablePath,
+      args: chromium.args,
+      headless: true,
+      defaultViewport: null,
     });
-    console.log(`Chrome launched on port ${chrome.port}`);
+
+    const browserWSEndpoint = browser.wsEndpoint();
+    const port = new URL(browserWSEndpoint).port;
+    console.log(`Chrome launched successfully on port ${port}`);
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
 
     const options = {
       logLevel: 'error' as const,
       output: 'json' as const,
-      port: chrome.port,
+      port: parseInt(port),
       onlyCategories: ['performance'],
       throttling: {
         rttMs: 40,
@@ -49,17 +43,17 @@ const runLighthouse = async (url: string): Promise<string> => {
     const runnerResult = (await lighthouse(url, options)) as any;
     console.log('Lighthouse completed successfully');
 
-    if (chrome) {
-      await chrome.kill();
+    if (browser) {
+      await browser.close();
       console.log('Chrome closed');
     }
 
     return runnerResult.report as string;
   } catch (error) {
     console.error('Lighthouse error:', error);
-    if (chrome) {
+    if (browser) {
       try {
-        await chrome.kill();
+        await browser.close();
         console.log('Chrome killed after error');
       } catch (killError) {
         console.error('Failed to kill Chrome:', killError);
