@@ -2,24 +2,66 @@ import lighthouse from 'lighthouse';
 import chromium from '@sparticuz/chromium';
 import puppeteer from 'puppeteer-core';
 
+const getChromeExecutable = async () => {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const isLinux = process.platform === 'linux';
+
+  if (isProduction || isLinux) {
+    console.log('Using @sparticuz/chromium for Linux/production');
+    return await chromium.executablePath();
+  }
+
+  console.log('Using local Chrome for development');
+
+  const chromePaths: Record<string, string[]> = {
+    darwin: [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+    ],
+    win32: [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    ],
+  };
+
+  const paths = chromePaths[process.platform] || [];
+
+  const { existsSync } = await import('fs');
+  for (const path of paths) {
+    if (existsSync(path)) {
+      console.log('Found Chrome at:', path);
+      return path;
+    }
+  }
+
+  throw new Error(
+    `Chrome not found for ${process.platform}. Please install Google Chrome or run: npm install puppeteer`,
+  );
+};
+
 const runLighthouse = async (url: string): Promise<string> => {
   let browser: any = null;
 
   try {
     console.log(`Starting Lighthouse analysis for: ${url}`);
+    console.log(`Platform: ${process.platform}, ENV: ${process.env.NODE_ENV}`);
 
-    const executablePath = await chromium.executablePath();
+    const executablePath = await getChromeExecutable();
     console.log(`Chrome path: ${executablePath}`);
 
-    const chromeArgs = [
-      ...chromium.args,
-      '--disable-dev-shm-usage',
-      '--disable-setuid-sandbox',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--single-process',
-      '--no-zygote',
-    ];
+    const isProduction = process.env.NODE_ENV === 'production';
+    const chromeArgs = isProduction
+      ? [
+          ...chromium.args,
+          '--disable-dev-shm-usage',
+          '--disable-setuid-sandbox',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--single-process',
+          '--no-zygote',
+        ]
+      : ['--headless', '--disable-gpu', '--no-sandbox'];
 
     console.log('Launching Chrome with Puppeteer...');
     console.log('Chrome args:', chromeArgs.join(' '));
@@ -31,12 +73,12 @@ const runLighthouse = async (url: string): Promise<string> => {
           args: chromeArgs,
           headless: 'new' as any,
           defaultViewport: null,
-          timeout: 30000,
+          timeout: 45000,
         }) as any,
         new Promise((_, reject) =>
           setTimeout(
-            () => reject(new Error('Browser launch timeout after 30s')),
-            30000,
+            () => reject(new Error('Browser launch timeout after 45s')),
+            45000,
           ),
         ),
       ])) as any;
@@ -66,7 +108,9 @@ const runLighthouse = async (url: string): Promise<string> => {
         cpuSlowdownMultiplier: 1,
       },
       skipAudits: ['screenshot-thumbnails', 'final-screenshot'],
-      maxWaitForLoad: 45000,
+      maxWaitForLoad: 90000,
+      maxWaitForFcp: 30000,
+      maxWaitForLcp: 30000,
     };
 
     console.log('Running Lighthouse...');

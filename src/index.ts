@@ -75,7 +75,7 @@ app.get('/api/lighthouse/:url', async (req, res) => {
 
   const normalizedUrl = normalizeUrl(url);
 
-  const timeoutMs = 50000;
+  const timeoutMs = 120000;
   const timeoutPromise = new Promise((_, reject) =>
     setTimeout(
       () => reject(new Error('Request timeout - analysis taking too long')),
