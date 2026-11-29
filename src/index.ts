@@ -1,157 +1,169 @@
-import express from 'express';
+import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import express, { type Request, type Response } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
-import runLighthouse  from './lighthouse';
-import { buildSummary, formatHistoryFromRecords } from './summary';
-import { insertLighthouseRun, testConnection, getRunsByUrl } from './db';
+import runLighthouse from './lighthouse.js';
+import { runPageSpeed, UpstreamError } from './psi.js';
+import { buildSummary, formatHistoryFromRecords, type LighthouseReport } from './summary.js';
+import { insertLighthouseRun, testConnection, getRunsByUrl } from './db.js';
+import { validatePublicUrl, InvalidUrlError } from './urlGuard.js';
 
-dotenv.config();
+const PORT = Number(process.env.PORT) || 5000;
+const PSI_API_KEY = process.env.PSI_API_KEY || '';
+// "psi" (default when a key is set) runs Lighthouse on Google's servers; "local" launches Chrome here.
+const MODE: 'psi' | 'local' =
+  process.env.LIGHTHOUSE_MODE === 'local' || (!process.env.LIGHTHOUSE_MODE && !PSI_API_KEY) ? 'local' : 'psi';
+const ANALYSIS_TIMEOUT_MS = Number(process.env.ANALYSIS_TIMEOUT_MS) || 120_000;
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 10 * 60_000;
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || 10;
+const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 10 * 60_000;
+const MAX_LOCAL_QUEUE = 3;
 
-interface LighthouseSummary {
-  score: number;
-  [key: string]: any;
-}
-
-interface PerformanceRecord {
-  performance_score: number;
-  analyzed_at: string;
-  [key: string]: any;
-}
-
-interface HistoryItem {
-  [key: string]: any;
-}
-
-interface LighthouseResponse extends LighthouseSummary {
-  reportId: number;
-  history: HistoryItem[];
-  bestScore: number;
-  worstScore: number;
-  lastChange: number;
+if (MODE === 'psi' && !PSI_API_KEY) {
+  console.warn('LIGHTHOUSE_MODE=psi but PSI_API_KEY is not set - Google will reject most requests (shared quota)');
 }
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+app.set('trust proxy', 1); // Render / most hosts sit behind one proxy; needed for real client IPs
 
-const corsOptions = {
-  origin: process.env.FRONTEND_URL || '*',
-  methods: ['GET'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  credentials: true,
-};
+const allowedOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
 
-const normalizeUrl = (urlString: string): string => {
-    const url = new URL(urlString);
-
-    if (url.pathname !== '/' && url.pathname.endsWith('/')) {
-      url.pathname = url.pathname.slice(0, -1);
-    }
-
-    return url.toString();
-};
-
-app.use(cors(corsOptions));
+app.use(
+  cors({
+    origin: allowedOrigins.length > 0 ? allowedOrigins : '*',
+    methods: ['GET', 'OPTIONS'],
+    allowedHeaders: ['Content-Type'],
+  }),
+);
 app.use(express.json());
 
-testConnection();
+// ---------- small in-memory helpers (fine for a single instance) ----------
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+const cache = new Map<string, { expires: number; summary: ReturnType<typeof buildSummary> }>();
+const inFlight = new Map<string, Promise<LighthouseReport>>();
+const hits = new Map<string, number[]>();
 
-let reportIdCounter = 1;
-
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-  console.log('Backend is running fine.');
-});
-
-app.get('/api/lighthouse/:url', async (req, res) => {
-  const url = decodeURIComponent(req.params.url);
-
-  if (!url) {
-    return res.status(400).json({ error: 'URL is required' });
+const isRateLimited = (ip: string): { limited: boolean; retryAfterSec: number } => {
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT_MAX) {
+    hits.set(ip, recent);
+    return { limited: true, retryAfterSec: Math.ceil((recent[0] + RATE_LIMIT_WINDOW_MS - now) / 1000) };
   }
+  recent.push(now);
+  hits.set(ip, recent);
+  return { limited: false, retryAfterSec: 0 };
+};
 
-  const normalizedUrl = normalizeUrl(url);
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of cache) if (entry.expires < now) cache.delete(key);
+  for (const [ip, times] of hits) if (times.every((t) => now - t >= RATE_LIMIT_WINDOW_MS)) hits.delete(ip);
+}, 60_000).unref();
 
-  const timeoutMs = 120000;
-  const timeoutPromise = new Promise((_, reject) =>
-    setTimeout(
-      () => reject(new Error('Request timeout - analysis taking too long')),
-      timeoutMs,
-    ),
-  );
+// Local Chrome needs ~1 GB, so local runs go one at a time.
+let localChain: Promise<unknown> = Promise.resolve();
+let localQueued = 0;
 
+const analyze = (url: string): Promise<LighthouseReport> => {
+  if (MODE === 'psi') return runPageSpeed(url, PSI_API_KEY, ANALYSIS_TIMEOUT_MS);
+
+  if (localQueued >= MAX_LOCAL_QUEUE) {
+    return Promise.reject(new UpstreamError('Server is busy analyzing other sites. Please try again in a minute.', 503));
+  }
+  localQueued++;
+  const run = localChain.then(() => runLighthouse(url, ANALYSIS_TIMEOUT_MS));
+  localChain = run.catch(() => {}).finally(() => localQueued--);
+  return run;
+};
+
+/** Same URL requested twice at once → one analysis. */
+const analyzeOnce = (url: string): Promise<LighthouseReport> => {
+  const existing = inFlight.get(url);
+  if (existing) return existing;
+  const promise = analyze(url).finally(() => inFlight.delete(url));
+  inFlight.set(url, promise);
+  return promise;
+};
+
+const withHistory = async (url: string, summary: ReturnType<typeof buildSummary>, save: boolean) => {
   try {
-    console.log('Starting Lighthouse analysis...');
-    const report = (await Promise.race([
-      runLighthouse(url),
-      timeoutPromise,
-    ])) as string;
+    if (save) await insertLighthouseRun(url, summary.score);
+    const runs = await getRunsByUrl(url);
+    const scores = runs.map((r) => r.performance_score);
+    return {
+      history: formatHistoryFromRecords(runs),
+      bestScore: scores.length ? Math.max(...scores) : summary.score,
+      worstScore: scores.length ? Math.min(...scores) : summary.score,
+      lastChange: runs.length > 1 ? runs[0].performance_score - runs[1].performance_score : 0,
+    };
+  } catch (error) {
+    console.error('Database operation failed:', error instanceof Error ? error.message : error);
+    return { history: [], bestScore: summary.score, worstScore: summary.score, lastChange: 0 };
+  }
+};
 
-    console.log('Building summary...');
-    const summary = buildSummary(report);
-    const reportId = reportIdCounter++;
+// ---------- routes ----------
 
-    try {
-      console.log('Saving to database...');
-      await insertLighthouseRun(normalizedUrl, summary.score);
-      console.log('Saved to database');
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', mode: MODE, timestamp: new Date().toISOString() });
+});
 
-      const allRuns: PerformanceRecord[] = await getRunsByUrl(normalizedUrl);
-      const history: HistoryItem[] = formatHistoryFromRecords(allRuns);
+app.get('/api/lighthouse/:url', async (req: Request, res: Response) => {
+  const started = Date.now();
+  try {
+    const url = await validatePublicUrl(decodeURIComponent(req.params.url || ''));
+    const fresh = req.query.fresh === '1';
 
-      const scores: number[] = allRuns.map(
-        (run: PerformanceRecord) => run.performance_score,
-      );
-      const bestScore: number =
-        scores.length > 0 ? Math.max(...scores) : summary.score;
-      const worstScore: number =
-        scores.length > 0 ? Math.min(...scores) : summary.score;
+    const cached = cache.get(url);
+    if (cached && cached.expires > Date.now() && !fresh) {
+      return res.json({ reportId: randomUUID(), cached: true, ...cached.summary, ...(await withHistory(url, cached.summary, false)) });
+    }
 
-      const lastChange =
-        allRuns.length > 1
-          ? allRuns[0].performance_score - allRuns[1].performance_score
-          : 0;
-
-      res.json({
-        reportId,
-        ...summary,
-        history,
-        bestScore,
-        worstScore,
-        lastChange
-      });
-    } catch (dbError) {
-      console.error('Database operation failed:', dbError);
-      res.json({
-        reportId,
-        ...summary,
-        history: [],
-        bestScore: summary.score,
-        worstScore: summary.score,
-        lastChange: 0,
+    const limit = isRateLimited(req.ip || 'unknown');
+    if (limit.limited) {
+      res.set('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many requests',
+        details: `You've run ${RATE_LIMIT_MAX} analyses recently. Please wait ${Math.ceil(limit.retryAfterSec / 60)} min and try again.`,
       });
     }
-  } catch (error) {
-    console.error('Error:', error);
-    const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('timeout')) {
+    console.log(`[${MODE}] analyzing ${url}`);
+    const lhr = await analyzeOnce(url);
+    const summary = buildSummary(lhr);
+    cache.set(url, { expires: Date.now() + CACHE_TTL_MS, summary });
+    console.log(`[${MODE}] ${url} → ${summary.score} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+
+    res.json({ reportId: randomUUID(), cached: false, ...summary, ...(await withHistory(url, summary, true)) });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('Analysis failed:', message);
+
+    if (error instanceof InvalidUrlError) {
+      return res.status(400).json({ error: 'Invalid URL', details: message });
+    }
+    if (error instanceof UpstreamError) {
+      return res.status(error.status).json({ error: 'Analysis failed', details: message });
+    }
+    if (message.includes('timeout')) {
       return res.status(504).json({
         error: 'Analysis timeout',
-        details:
-          'The website took too long to analyze. Please try again or try a simpler page.',
+        details: 'The website took too long to analyze. Please try again or try a simpler page.',
         timeout: true,
       });
     }
-
-    res.status(500).json({
-      error: 'Failed to run Lighthouse',
-      details: errorMessage,
-      timestamp: new Date().toISOString(),
-    });
+    if (message.startsWith('Could not analyze')) {
+      return res.status(422).json({ error: 'Analysis failed', details: message });
+    }
+    res.status(500).json({ error: 'Failed to run Lighthouse', details: message });
   }
 });
 
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT} (mode: ${MODE})`);
+  void testConnection();
+});
