@@ -1,72 +1,38 @@
 # Web Vitals Backend
 
-Node.js/Express backend for the Web Vitals Doctor application.
+Express API for WebVitals Doctor. It runs a Lighthouse performance audit for a URL and returns a plain-English summary plus score history.
 
-## Quick Start
+## How audits run
 
-1. Run the initialization script:
-   ```bash
-   node init.js
-   ```
+| Mode | When | Notes |
+|---|---|---|
+| `psi` (recommended) | `PSI_API_KEY` is set | Lighthouse runs on Google's servers via the PageSpeed Insights API. Tiny memory footprint, works on free hosting. |
+| `local` | no key, or `LIGHTHOUSE_MODE=local` | Launches Chrome on this machine. Needs ~1 GB RAM; runs are queued one at a time. |
 
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
+Both modes produce the same Lighthouse result, so the response shape is identical.
 
-3. Create a `.env` file from `.env.example`:
-   ```bash
-   cp .env.example .env
-   ```
+## Quick start
 
-4. Start the development server:
-   ```bash
-   npm run dev
-   ```
+Requires **Node 22.19+** (see `.nvmrc`).
 
-The server will run on `http://localhost:5000` by default.
-
-## Available Scripts
-
-- `npm run dev` - Run development server with hot reload
-- `npm run build` - Build TypeScript to JavaScript
-- `npm start` - Start the production server
-
-## Project Structure
-
-```
-src/
-  ├── index.ts      # Main entry point
-  └── ...           # Add your routes, controllers, etc.
+```bash
+npm install
+cp .env.example .env   # add PSI_API_KEY (optional for local mode)
+npm run dev            # http://localhost:5000
 ```
 
-## Environment Variables
+Optional history: create a Supabase project, run `supabase/schema.sql` in its SQL editor, and set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Without them, everything works except history.
 
-See `.env.example` for available configuration options.
+## API
 
-Required environment variables:
-- `PORT` - Server port (default: 5000)
-- `DATABASE_URL` - Supabase PostgreSQL connection string
+- `GET /health` returns `{ status, mode }`.
+- `GET /api/lighthouse/:encodedUrl[?fresh=1]` audits the URL.
+  - Results are cached for 10 minutes per URL (`fresh=1` skips the cache).
+  - Rate limited to 10 new audits per IP per 10 minutes (`429` + `Retry-After`).
+  - Private/local addresses are rejected (`400`).
 
-### Supabase Setup
+## Scripts
 
-1. Get your connection string from Supabase dashboard:
-   - Go to Settings > Database
-   - Copy the "Connection string" (Transaction mode recommended)
-   - Format: `postgresql://postgres:[PASSWORD]@[HOST]:5432/postgres`
-
-2. Add to `.env` file:
-   ```
-   DATABASE_URL=postgresql://postgres:your-password@db.your-project.supabase.co:5432/postgres
-   ```
-
-3. The database table will be created automatically on first run.
-
-## API Endpoints
-
-- `POST /api/lighthouse` - Run Lighthouse audit for a URL
-  - Body: `{ "url": "https://example.com" }`
-  - Saves results to database with timestamp
-  
-- `GET /api/lighthouse/history/:url` - Get historical runs for a URL
-  - Returns all previous audits for the specified URL
+- `npm run dev`: watch mode with tsx
+- `npm run build`: compile to `dist/`
+- `npm start`: run the compiled server
