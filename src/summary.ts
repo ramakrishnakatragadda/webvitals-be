@@ -29,11 +29,13 @@ interface Opportunity {
 
 interface AuditDetails {
   overallSavingsMs?: number;
+  overallSavingsBytes?: number;
 }
 
 interface MetricSavings {
   LCP?: number;
   FCP?: number;
+  TBT?: number;
 }
 
 interface Audit {
@@ -48,6 +50,7 @@ interface Audit {
 interface AuditRef {
   id: string;
   weight: number;
+  group?: string;
 }
 
 export interface LighthouseReport {
@@ -266,44 +269,34 @@ const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
   const allAuditRefs: AuditRef[] = lhr.categories.performance.auditRefs;
 
   allAuditRefs.forEach((ref: AuditRef) => {
+    // Metric audits (LCP, TBT, Speed Index...) are measurements, not fixes.
+    if (ref.group === 'metrics' || ref.weight > 0) return;
+
     const audit: Audit | undefined = lhr.audits[ref.id];
+    if (!audit || audit.score === 1 || audit.score === null) return;
 
-    if (!audit || audit.score === 1 || audit.score === null) {
-      return;
-    }
+    const savingsMs = Math.max(
+      audit.details?.overallSavingsMs ?? 0,
+      audit.metricSavings?.LCP ?? 0,
+      audit.metricSavings?.FCP ?? 0,
+      audit.metricSavings?.TBT ?? 0,
+    );
+    const savingsBytes = audit.details?.overallSavingsBytes ?? 0;
 
-    let savings = null;
-    let savingsValue = 0;
-
-    if (
-      audit.details?.overallSavingsMs &&
-      audit.details.overallSavingsMs >= 50
-    ) {
-      savingsValue = audit.details.overallSavingsMs;
-      savings = `${Math.round(savingsValue)} ms`;
-    } else if (audit.metricSavings?.LCP || audit.metricSavings?.FCP) {
-      const lcpSavings = audit.metricSavings.LCP || 0;
-      const fcpSavings = audit.metricSavings.FCP || 0;
-      savingsValue = Math.max(lcpSavings, fcpSavings);
-      if (savingsValue >= 50) {
-        savings = `${Math.round(savingsValue)} ms`;
-      }
-    } else if (
-      audit.displayValue &&
-      audit.score !== null &&
-      audit.score !== undefined &&
-      audit.score < 0.9
-    ) {
-      savings = audit.displayValue;
-      savingsValue = 100;
-    }
-
-    if (savings) {
+    if (savingsMs >= 50) {
       opportunities.push({
         title: audit.title,
-        savings,
-        savingsValue, // for sorting
-        type: ref.weight >= 3 ? "Critical" : ref.weight >= 2 ? "High" : ref.weight >= 1 ? "Medium" : "Low",
+        savings: `${Math.round(savingsMs).toLocaleString('en-US')} ms`,
+        savingsValue: savingsMs,
+        type: savingsMs >= 1500 ? 'Critical' : savingsMs >= 600 ? 'High' : savingsMs >= 150 ? 'Medium' : 'Low',
+      });
+    } else if (savingsBytes >= 10 * 1024) {
+      // Byte-only savings rank below any time savings
+      opportunities.push({
+        title: audit.title,
+        savings: `${Math.round(savingsBytes / 1024).toLocaleString('en-US')} KiB`,
+        savingsValue: savingsBytes / 1_000_000,
+        type: savingsBytes >= 500 * 1024 ? 'Medium' : 'Low',
       });
     }
   });
