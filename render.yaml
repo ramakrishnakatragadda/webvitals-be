@@ -1,15 +1,20 @@
 services:
   - type: web
     name: webvitals-be
-    env: node
-    buildCommand: npm install && npm run build
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 5000
+      - key: NODE_VERSION
+        value: "22"
+      - key: LIGHTHOUSE_MODE
+        value: psi
+      - key: PSI_API_KEY
+        sync: false
       - key: FRONTEND_URL
         sync: false
       - key: SUPABASE_URL

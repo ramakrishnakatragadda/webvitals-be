@@ -1,72 +1,60 @@
-import { createClient } from '@supabase/supabase-js';
-import dotenv from 'dotenv';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-dotenv.config();
+export interface PerformanceRecord {
+  url: string;
+  analyzed_at: string;
+  performance_score: number;
+}
 
-const supabaseUrl = process.env.SUPABASE_URL!;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+let client: SupabaseClient | null = null;
 
-export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-});
+/** Supabase is optional: without credentials the app still runs, just without history. */
+const getClient = (): SupabaseClient | null => {
+  if (client) return client;
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  client = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } });
+  return client;
+};
 
-export const testConnection = async () => {
-  try {
-    const { error } = await supabase
-      .from('performance_reports')
-      .select('count')
-      .limit(1);
+export const isDbConfigured = () => getClient() !== null;
 
-    if (error) throw error;
-
-    console.log('Database connected successfully');
-    return true;
-  } catch (error) {
-    console.error('Database connection failed:', error);
+export const testConnection = async (): Promise<boolean> => {
+  const supabase = getClient();
+  if (!supabase) {
+    console.warn('Supabase not configured (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) - history disabled');
     return false;
   }
-}
+  const { error } = await supabase.from('performance_reports').select('url').limit(1);
+  if (error) {
+    console.error('Database connection failed:', error.message);
+    return false;
+  }
+  console.log('Database connected successfully');
+  return true;
+};
 
 export const insertLighthouseRun = async (url: string, performanceScore: number) => {
-  try {
-    const { data, error } = await supabase
-      .from('performance_reports')
-      .insert([
-        {
-          url,
-          analyzed_at: new Date().toISOString(),
-          performance_score: performanceScore,
-        },
-      ])
-      .select();
+  const supabase = getClient();
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('performance_reports')
+    .insert([{ url, analyzed_at: new Date().toISOString(), performance_score: performanceScore }])
+    .select();
+  if (error) throw new Error(`Error inserting lighthouse run: ${error.message}`);
+  return data?.[0] ?? null;
+};
 
-    if (error) throw error;
-
-    return data[0];
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error('Error inserting lighthouse run:', errorMessage);
-    throw error;
-  }
-}
-
-export const getRunsByUrl = async (url: string) => {
-  try {
-    const { data, error } = await supabase
-      .from('performance_reports')
-      .select('*')
-      .eq('url', url)
-      .order('analyzed_at', { ascending: false });
-
-    if (error) throw error;
-
-    return data;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error('Error fetching runs:', errorMessage);
-    throw error;
-  }
-}
+export const getRunsByUrl = async (url: string): Promise<PerformanceRecord[]> => {
+  const supabase = getClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('performance_reports')
+    .select('url, analyzed_at, performance_score')
+    .eq('url', url)
+    .order('analyzed_at', { ascending: false })
+    .limit(50);
+  if (error) throw new Error(`Error fetching runs: ${error.message}`);
+  return data ?? [];
+};

@@ -50,8 +50,10 @@ interface AuditRef {
   weight: number;
 }
 
-interface LighthouseReport {
-  finalUrl: string;
+export interface LighthouseReport {
+  finalUrl?: string;
+  finalDisplayedUrl?: string;
+  requestedUrl?: string;
   fetchTime: string;
   audits: Record<string, Audit>;
   categories: {
@@ -232,6 +234,7 @@ interface PerformanceRecord {
 
 interface HistoryEntry {
   date: string;
+  analyzedAt: string;
   score: number;
 }
 
@@ -240,13 +243,21 @@ export const formatHistoryFromRecords = (records: PerformanceRecord[] | null | u
     return [];
   }
 
-  return records.slice(0, 7).map((record) => ({
-    date: new Date(record.analyzed_at).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    }),
-    score: record.performance_score,
-  }));
+  // Records arrive newest first; keep the latest 10 and plot them oldest → newest.
+  return records
+    .slice(0, 10)
+    .reverse()
+    .map((record) => ({
+      date: new Date(record.analyzed_at).toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: 'UTC',
+      }),
+      analyzedAt: new Date(record.analyzed_at).toISOString(),
+      score: record.performance_score,
+    }));
 }
 
 const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
@@ -255,9 +266,9 @@ const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
   const allAuditRefs: AuditRef[] = lhr.categories.performance.auditRefs;
 
   allAuditRefs.forEach((ref: AuditRef) => {
-    const audit: Audit = lhr.audits[ref.id];
+    const audit: Audit | undefined = lhr.audits[ref.id];
 
-    if (audit.score === 1 || audit.score === null) {
+    if (!audit || audit.score === 1 || audit.score === null) {
       return;
     }
 
@@ -306,15 +317,14 @@ const extractOpportunities = (lhr: LighthouseReport): Opportunity[] => {
   return sortedOpportunities;
 }
 
-export const buildSummary = (report: string) => {
-  const lhr: LighthouseReport = JSON.parse(report);
+export const buildSummary = (lhr: LighthouseReport) => {
   const score = Math.round(lhr.categories.performance.score * 100);
   const metricsData = metrics(lhr);
   const insightsData = generateInsights(metricsData);
   const opportunitiesData = extractOpportunities(lhr);
 
   return {
-    url: lhr.finalUrl,
+    url: lhr.finalDisplayedUrl || lhr.finalUrl || lhr.requestedUrl || '',
     timestamp: new Date(lhr.fetchTime).toLocaleString("en-US", {
       month: "short",
       day: "numeric",
@@ -322,6 +332,7 @@ export const buildSummary = (report: string) => {
       hour: "numeric",
       minute: "2-digit",
     }),
+    analyzedAt: lhr.fetchTime,
     score,
     metrics: metricsData,
     insights: insightsData,
